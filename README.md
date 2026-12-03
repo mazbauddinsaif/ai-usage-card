@@ -65,7 +65,7 @@ cd ai-usage-card
 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Kickstart
 ```
 
-`install.ps1` copies the code to `%LOCALAPPDATA%\ai-usage-card\app` and registers a Task Scheduler task, `ai-usage-card`, that runs `python -I run.py` there daily at 06:00 local time (BD time on a PC set to Bangladesh Standard Time), as the current user and only while signed in, with no stored password. A run missed while the PC was off or asleep starts as soon as it can. `-Kickstart` runs it once and shows the end of the log. Run `install.ps1` again after pulling a change or upgrading Python (the task names the interpreter's full path).
+`install.ps1` copies the code to `%LOCALAPPDATA%\ai-usage-card\app` and registers a Task Scheduler task, `ai-usage-card`, that runs `pythonw.exe -I run.py` there daily (no console window; it logs to the file only; `python.exe` if `pythonw.exe` is missing) at 06:00 local time (BD time on a PC set to Bangladesh Standard Time), as the current user and only while signed in, with no stored password. A run missed while the PC was off or asleep starts as soon as it can. `-Kickstart` runs it once and shows the end of the log. Run `install.ps1` again after pulling a change or upgrading Python (the task names the interpreter's full path).
 
 `run.py` exists because isolated mode (`-I`) leaves the current folder off `sys.path`, so `python -I -m ai_usage_card` cannot find the package; `run.py` adds its own folder and starts it. The history, the profile clone and the log (`ai-usage-card.log`) are all in `%LOCALAPPDATA%\ai-usage-card\`. git and gh come from PATH, and the T3 Code command is `%USERPROFILE%\.t3\bin\t3.cmd`. Every per-platform default is in `ai_usage_card/platform_defaults.py`.
 

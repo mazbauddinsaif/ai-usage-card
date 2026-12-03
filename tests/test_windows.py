@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from ai_usage_card import cli, platform_defaults
+from ai_usage_card import cli, platform_defaults, publish, refresh
 from ai_usage_card.load import OldCacheError
 from ai_usage_card.platform_defaults import Defaults, defaults
 from ai_usage_card.privacy import PrivacyError, check_privacy, safe_label, username_patterns
@@ -158,3 +159,27 @@ class WindowsPrivacyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoConsoleWindowTests(unittest.TestCase):
+    def test_windows_subprocesses_get_no_window_and_a_closed_stdin(self):
+        with mock.patch.object(subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True):
+            self.assertEqual(platform_defaults.subprocess_options("win32"),
+                             {"creationflags": 0x08000000, "stdin": subprocess.DEVNULL})
+
+    def test_macos_subprocesses_get_nothing_added(self):
+        self.assertEqual(platform_defaults.subprocess_options("darwin"), {})
+
+    def test_every_subprocess_the_card_starts_passes_the_options(self):
+        options = {"creationflags": 0x08000000, "stdin": subprocess.DEVNULL}
+        done = subprocess.CompletedProcess([], 0, "{}", "")
+        with mock.patch.object(publish, "subprocess_options", return_value=options),                 mock.patch.object(refresh, "subprocess_options", return_value=options),                 mock.patch.object(publish.subprocess, "run", return_value=done) as git:
+            publish._git(Path("."), "status")
+            publish._identity("user.name")
+            self.assertEqual([call.kwargs["creationflags"] for call in git.call_args_list], [0x08000000] * 2)
+            calls = []
+            run = lambda args, **kwargs: calls.append(kwargs) or subprocess.CompletedProcess(args, 0, '{"sessionId": "s", "token": "t"}', "")
+            refresh._issue_session(Path("t3.cmd"), run, {})
+            refresh._revoke_session(Path("t3.cmd"), run, {}, "s")
+        self.assertEqual([k["creationflags"] for k in calls], [0x08000000] * 2)
+        self.assertEqual([k["stdin"] for k in calls], [subprocess.DEVNULL] * 2)

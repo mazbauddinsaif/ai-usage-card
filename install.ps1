@@ -22,7 +22,14 @@ Get-ChildItem -Path $App -Recurse -Directory -Filter '__pycache__' | Remove-Item
 $Python = (& python -I -c "import sys; print(sys.executable if sys.version_info >= (3, 9) else '')").Trim()
 if (-not $Python) { throw 'python on PATH is missing or older than 3.9' }
 
-$Action = New-ScheduledTaskAction -Execute $Python -Argument ('-I "{0}"' -f (Join-Path $App 'run.py')) -WorkingDirectory $App
+# pythonw.exe has no console, so the daily run opens no window; it logs to the file only.
+$Pythonw = Join-Path (Split-Path -Parent $Python) 'pythonw.exe'
+if (Test-Path $Pythonw) { $Runner = $Pythonw } else {
+    $Runner = $Python
+    Write-Output "Note: pythonw.exe was not found next to $Python, so the daily run will flash a console window."
+}
+
+$Action = New-ScheduledTaskAction -Execute $Runner -Argument ('-I "{0}"' -f (Join-Path $App 'run.py')) -WorkingDirectory $App
 $Trigger = New-ScheduledTaskTrigger -Daily -At '06:00'
 # StartWhenAvailable: a run missed while the PC was off or asleep starts as soon as it can.
 $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
@@ -33,7 +40,7 @@ Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Se
     -Description 'Builds and publishes the AI usage card (ai-usage-card).' -Force | Out-Null
 
 Write-Output "Installed task $TaskName (daily at 06:00 local time). Log: $Log"
-Write-Output "The task runs: $Python -I $(Join-Path $App 'run.py')"
+Write-Output "The task runs: $Runner -I $(Join-Path $App 'run.py')"
 $Zone = (Get-TimeZone).Id
 if ($Zone -ne 'Bangladesh Standard Time') {
     Write-Output "Note: this PC's time zone is $Zone, so 06:00 here is not 06:00 BD time."

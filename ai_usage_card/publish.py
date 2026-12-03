@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, Optional
 
-from .platform_defaults import CURRENT
+from .platform_defaults import CURRENT, subprocess_options
 
 GIT = CURRENT.git
 BRANCH = "usage-card"
@@ -22,14 +22,15 @@ def _git(clone: Path, *args: str, check: bool = True) -> str:
     if CURRENT.git_path is not None:
         env["PATH"] = CURRENT.git_path
     result = subprocess.run([GIT] + list(args), cwd=str(clone), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            universal_newlines=True)
+                            universal_newlines=True, **subprocess_options())
     if check and result.returncode != 0:
         raise PublishError("git %s failed: %s" % (args[0], result.stderr.strip()))
     return result.stdout
 
 
 def _identity(name: str) -> Optional[str]:
-    result = subprocess.run([GIT, "config", "--global", name], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    result = subprocess.run([GIT, "config", "--global", name], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                            **subprocess_options())
     return result.stdout.strip() or None
 
 

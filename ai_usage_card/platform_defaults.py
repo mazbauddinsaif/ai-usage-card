@@ -3,6 +3,7 @@ T3 Code scan cache too old to read. Everything that differs between macOS and Wi
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Callable, Dict, Mapping, NamedTuple, Optional
@@ -52,6 +53,15 @@ def defaults(platform: str = sys.platform, home: Optional[Path] = None,
              environ: Optional[Mapping[str, str]] = None) -> Defaults:
     """The defaults for `platform`; any platform not in the table gets the macOS ones, as before this table existed."""
     return TABLE.get(platform, _macos)(home or Path.home(), os.environ if environ is None else environ)
+
+
+def subprocess_options(platform: str = sys.platform) -> Dict[str, object]:
+    """Keyword arguments for every subprocess the card starts. On Windows no console window opens for it (the daily
+    task runs under pythonw.exe, which has no console of its own to give it), and its stdin is closed because
+    pythonw has none to pass on; elsewhere nothing is added."""
+    if platform != "win32":
+        return {}
+    return {"creationflags": subprocess.CREATE_NO_WINDOW, "stdin": subprocess.DEVNULL}
 
 
 CURRENT = defaults()
