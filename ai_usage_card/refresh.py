@@ -40,6 +40,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, NamedTuple, Optional
 
+from .platform_defaults import CURRENT
+
 log = logging.getLogger("ai-usage-card")
 
 RUNTIME_FILE = "server-runtime.json"
@@ -93,8 +95,8 @@ def claude_trouble(summary: Dict[str, Any]) -> Optional[str]:
 
 
 def default_cli(userdata: Path) -> Path:
-    """The `t3` command T3 Code installs in its home folder (the parent of `userdata`)."""
-    return userdata.parent / "bin" / "t3"
+    """The `t3` command T3 Code installs in its home folder (the parent of `userdata`): `t3.cmd` on Windows."""
+    return userdata.parent / "bin" / CURRENT.t3_cli_name
 
 
 def refresh_t3_usage(userdata: Path, today: date, timezone: str, cli: Optional[Path] = None,

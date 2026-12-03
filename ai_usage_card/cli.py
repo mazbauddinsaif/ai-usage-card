@@ -18,7 +18,8 @@ from typing import Dict, List, Optional, Tuple
 from . import history as ledger_file
 from . import publish as publisher
 from .claude import PROJECTS_DIR, load_claude_records
-from .load import CacheError, UsageRecord, load_t3
+from .load import CacheError, OldCacheError, UsageRecord, load_t3
+from .platform_defaults import CURRENT as PLATFORM
 from .pricing import load_rates
 from .privacy import PrivacyError, check_privacy
 from .refresh import Rescan, refresh_t3_usage
@@ -30,11 +31,11 @@ from .summarise import (FREEZE_AFTER_DAYS, TIMEZONE, first_live_day, freeze, las
 
 HOME = Path.home()
 DEFAULT_USERDATA = HOME / ".t3" / "userdata"
-DEFAULT_CLONE = HOME / "Library" / "Application Support" / "ai-usage-card" / "profile"
-DEFAULT_HISTORY = HOME / "Library" / "Application Support" / "ai-usage-card" / "history.json"
-DEFAULT_LOG = HOME / "Library" / "Logs" / "ai-usage-card.log"
-DEFAULT_REPO = "https://github.com/iamshadmantaqi/iamshadmantaqi.git"
-GH_CREDENTIAL_HELPER = "!/opt/homebrew/bin/gh auth git-credential"
+DEFAULT_CLONE = PLATFORM.data_dir / "profile"
+DEFAULT_HISTORY = PLATFORM.data_dir / "history.json"
+DEFAULT_LOG = PLATFORM.log_file
+DEFAULT_REPO = "https://github.com/mazbauddinsaif/mazbauddinsaif.git"
+GH_CREDENTIAL_HELPER = PLATFORM.gh_credential_helper
 MAX_RECORD_AGE = timedelta(hours=48)  # no record at all from any source this recent means nothing is being logged
 FILE_SLACK_MS = 36 * 3600 * 1000  # T3 reads transcripts modified up to 36 hours before the window
 
@@ -74,8 +75,22 @@ def _t3_claude_gap(rescan: Optional[Rescan], projects: Path, coverage: Dict[str,
     return None
 
 
+def _load_t3_or_nothing(userdata: Path, floor_ms: int, cursor_live_since_ms: int, old_cache_fallback: bool):
+    """`load_t3`, or nothing from T3 at all when its only scan cache is too old to read and the platform allows that
+    (`old_cache_fallback`): Claude Code then comes from its transcripts and the other tools are left out."""
+    try:
+        return load_t3(userdata, floor_ms, cursor_live_since_ms)
+    except OldCacheError as error:
+        if not old_cache_fallback:
+            raise
+        log.warning("no usable T3 Code cache (%s): Claude Code is read from its transcripts and other tools are"
+                    " left out", error)
+        return [], [], None, {}
+
+
 def gather(userdata: Path, projects: Path, now: datetime, rescan: Optional[Rescan] = None,
-           claude_live_since: Optional[date] = None) -> Tuple[List[UsageRecord], Optional[int]]:
+           claude_live_since: Optional[date] = None,
+           old_cache_fallback: Optional[bool] = None) -> Tuple[List[UsageRecord], Optional[int]]:
     """Records for the window, and the time both of T3 Code's caches are complete up to (None if they cover
     nothing): the older of the scan cache's newest record and Cursor's `untilMs`, so one fresh cache cannot hide
     the other being stale.
@@ -93,7 +108,8 @@ def gather(userdata: Path, projects: Path, now: datetime, rescan: Optional[Resca
     in_range = lambda r: floor_ms <= r.timestamp_ms <= now_ms
     # A Cursor account T3 has not fetched for as long as a day waits to freeze no longer holds freezing back.
     cursor_live_since_ms = now_ms - FREEZE_AFTER_DAYS * 86400 * 1000
-    t3_records, t3_claude_folders, cursor_until, coverage = load_t3(userdata, floor_ms, cursor_live_since_ms)
+    t3_records, t3_claude_folders, cursor_until, coverage = _load_t3_or_nothing(
+        userdata, floor_ms, cursor_live_since_ms, PLATFORM.old_cache_fallback if old_cache_fallback is None else old_cache_fallback)
     t3 = [r for r in t3_records if in_range(r)]
     scan_newest = max((r.timestamp_ms for r in t3 if r.provider != "cursor"), default=None)
     t3_newest = scan_newest if cursor_until is None or scan_newest is None else min(scan_newest, cursor_until)
@@ -196,8 +212,18 @@ def main(argv: Optional[List[str]] = None, now: Optional[datetime] = None) -> in
 
     args.log.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-                        handlers=[logging.FileHandler(str(args.log))] + ([logging.StreamHandler(sys.stderr)] if sys.stderr.isatty() else []),
+                        handlers=[logging.FileHandler(str(args.log))] + ([logging.StreamHandler(sys.stderr)] if sys.stderr and sys.stderr.isatty() else []),
                         force=True)
+    try:
+        return _run(args, now)
+    finally:
+        root = logging.getLogger()
+        for handler in root.handlers[:]:  # Windows cannot delete or replace a log file that is still open
+            root.removeHandler(handler)
+            handler.close()
+
+
+def _run(args: argparse.Namespace, now: Optional[datetime]) -> int:
     try:
         history_path = args.history or DEFAULT_HISTORY
         if args.repair_cursor_history:
@@ -224,7 +250,8 @@ def main(argv: Optional[List[str]] = None, now: Optional[datetime] = None) -> in
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True)
             for name, svg in cards.items():
-                (args.out / name).write_text(svg, encoding="utf-8")
+                with open(str(args.out / name), "w", encoding="utf-8", newline="\n") as out:  # LF on Windows too
+                    out.write(svg)
             log.info("wrote %d files to %s", len(cards), args.out)
         else:
             try:

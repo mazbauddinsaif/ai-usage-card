@@ -6,7 +6,9 @@ import subprocess
 from pathlib import Path
 from typing import Dict, Optional
 
-GIT = "/usr/bin/git"
+from .platform_defaults import CURRENT
+
+GIT = CURRENT.git
 BRANCH = "usage-card"
 COMMIT_MESSAGE = "Update AI usage card"
 
@@ -16,8 +18,9 @@ class PublishError(Exception):
 
 
 def _git(clone: Path, *args: str, check: bool = True) -> str:
-    # launchd gives jobs a bare PATH; Homebrew's gh is the credential helper.
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    if CURRENT.git_path is not None:
+        env["PATH"] = CURRENT.git_path
     result = subprocess.run([GIT] + list(args), cwd=str(clone), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             universal_newlines=True)
     if check and result.returncode != 0:
@@ -66,6 +69,11 @@ def _unpushed(clone: Path, remote_exists: bool) -> bool:
     return not remote_exists and bool(_git(clone, "rev-parse", "-q", "--verify", "HEAD", check=False).strip())
 
 
+def _write(path: Path, text: str) -> None:
+    with open(str(path), "w", encoding="utf-8", newline="\n") as out:  # LF on Windows too, so the bytes match
+        out.write(text)
+
+
 def publish(files: Dict[str, str], repo_url: str, clone: Path, credential_helper: Optional[str] = None) -> bool:
     """Write `files` into the clone, commit if any byte changed, and push whatever the remote
     branch lacks. Returns True if it pushed."""
@@ -73,7 +81,7 @@ def publish(files: Dict[str, str], repo_url: str, clone: Path, credential_helper
     remote_exists = _sync(clone)
     names = sorted(files)
     for name in names:
-        (clone / name).write_text(files[name], encoding="utf-8")
+        _write(clone / name, files[name])
     if _git(clone, "status", "--porcelain", "--", *names).strip():
         _git(clone, "add", "--", *names)
         _git(clone, "commit", "-q", "-m", COMMIT_MESSAGE)
