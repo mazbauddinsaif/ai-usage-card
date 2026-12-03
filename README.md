@@ -26,6 +26,10 @@ The history is `~/Library/Application Support/ai-usage-card/history.json` (chang
 - **A bad file.** A missing file starts a new history. A file that is not valid JSON, has another version, holds a day, a row or a number that does not fit the layout, or holds a tool or model name that is not a plain name refuses the run (exit 1, reason in the log) and is never overwritten.
 - **Trial runs.** With `--out` and no `--history` the history is read but not written, so a trial run (for example with another `--userdata`) cannot change the real file.
 
+### Seeding older days (one-off)
+
+`python -m ai_usage_card --seed-history` (add `--dry-run` to look first) fills an empty or missing history from the live data that is still on disk, for a machine whose transcripts reach back past the first run's cleanup point. It freezes every day at least 30 days old exactly as a first run does, but sets `start` to the earliest day with any record instead of today minus 59 days. It writes the history file only, never publishes or draws, prints tokens and cost per month and the start, and refuses (exit 1, nothing written) when the history already holds a day or a start. The next normal run reads those days like any other frozen days; the 182-day window still applies. Records older than the window's first day are not read.
+
 ### Repairing Cursor's frozen days (one-off)
 
 A day frozen while Cursor's usage was missing keeps that gap, because frozen days are never recomputed. While T3 Code's
@@ -55,6 +59,24 @@ launchd starts the Command Line Tools `Python.app` directly (`install.sh` finds 
 
 To try it without publishing: `python3 -m ai_usage_card --out /tmp/card` writes the four SVGs there. Add `--history /tmp/card/history.json` to see the history it would save.
 
+## Windows
+
+Needs Windows 10 or 11, Python 3.9 or later as `python` on PATH (standard library only), `git` and `gh` on PATH with `gh` signed in, and T3 Code for the other tools. No admin rights are needed.
+
+```powershell
+git clone https://github.com/mazbauddinsaif/ai-usage-card.git
+cd ai-usage-card
+powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Kickstart
+```
+
+`install.ps1` copies the code to `%LOCALAPPDATA%\ai-usage-card\app` and registers a Task Scheduler task, `ai-usage-card`, that runs `pythonw.exe -I run.py` there daily (no console window; it logs to the file only; `python.exe` if `pythonw.exe` is missing) at 06:00 local time (BD time on a PC set to Bangladesh Standard Time), as the current user and only while signed in, with no stored password. A run missed while the PC was off or asleep starts as soon as it can. `-Kickstart` runs it once and shows the end of the log. Run `install.ps1` again after pulling a change or upgrading Python (the task names the interpreter's full path).
+
+`run.py` exists because isolated mode (`-I`) leaves the current folder off `sys.path`, so `python -I -m ai_usage_card` cannot find the package; `run.py` adds its own folder and starts it. The history, the profile clone and the log (`ai-usage-card.log`) are all in `%LOCALAPPDATA%\ai-usage-card\`. git and gh come from PATH, and the T3 Code command is `%USERPROFILE%\.t3\bin\t3.cmd`. Every per-platform default is in `ai_usage_card/platform_defaults.py`.
+
+An older T3 Code build writes its scan cache as `usage-scan-cache.json`, or below version 5, which the card cannot read. On Windows that is not a refusal: the run logs one warning, reads Claude Code from `~/.claude/projects` and every `~/.claude-*/projects` folder, and leaves the other tools out (on macOS it still refuses). Without a readable cache the card cannot know any other Claude folder T3 Code scans, so usage kept only there is missing until T3 Code writes a current cache (it does so when the card asks it to rescan, or when its usage page opens).
+
+To try it without publishing: `python -I run.py --out %TEMP%\card --history %TEMP%\card\history.json`.
+
 ## Asking T3 Code to rescan
 
 Before it reads T3 Code's cache, each run asks the T3 Code on this Mac to rescan the last 31 days, the way its usage page does:
@@ -77,12 +99,12 @@ A refusal exits non-zero, logs the reason and commits nothing.
 
 ## Privacy guard
 
-Only model names, tool names, dates and numbers reach the SVG and the history file. The renderer takes a typed `Summary` that holds nothing else, so session ids, message ids, paths, project names and chat titles never get that far. Model and tool names must also be plain names: anything with other characters, or that looks like an id, is shown as "other". Before anything is written, each of the four files is checked for `/Users/`, `/Volumes/`, `/private/`, `/home/`, `msg_`, `req_`, a UUID, a long hex id and `~`, and the run stops if any is found.
+Only model names, tool names, dates and numbers reach the SVG and the history file. The renderer takes a typed `Summary` that holds nothing else, so session ids, message ids, paths, project names and chat titles never get that far. Model and tool names must also be plain names: anything with other characters, or that looks like an id, is shown as "other". Before anything is written, each of the four files is checked for `/Users/`, `/Volumes/`, `/private/`, `/home/`, a drive-letter path (`C:\` or `C:/`), the `\\?\` prefix, `\Users\`, `AppData`, any backslash, this machine's user name (the home folder's name, as a whole word, in any case), `msg_`, `req_`, a UUID, a long hex id and `~`, and the run stops if any is found.
 
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests -t .
+python3 -m unittest discover -s tests -t .   # on Windows: python -I -m unittest discover -s tests -t .
 ```
 
 The tests use a small hand-made T3 cache and a few fixture transcripts whose expected totals are written out as plain numbers; `tests/test_history.py` covers the history and the weekly chart.

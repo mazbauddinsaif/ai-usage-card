@@ -17,8 +17,9 @@ from typing import Dict, List, Optional, Tuple
 
 from . import history as ledger_file
 from . import publish as publisher
-from .claude import PROJECTS_DIR, load_claude_records
-from .load import CacheError, UsageRecord, load_t3
+from .claude import PROJECTS_DIR, load_claude_records, sibling_projects_folders
+from .load import CacheError, OldCacheError, UsageRecord, load_t3
+from .platform_defaults import CURRENT as PLATFORM
 from .pricing import load_rates
 from .privacy import PrivacyError, check_privacy
 from .refresh import Rescan, refresh_t3_usage
@@ -30,11 +31,11 @@ from .summarise import (FREEZE_AFTER_DAYS, TIMEZONE, first_live_day, freeze, las
 
 HOME = Path.home()
 DEFAULT_USERDATA = HOME / ".t3" / "userdata"
-DEFAULT_CLONE = HOME / "Library" / "Application Support" / "ai-usage-card" / "profile"
-DEFAULT_HISTORY = HOME / "Library" / "Application Support" / "ai-usage-card" / "history.json"
-DEFAULT_LOG = HOME / "Library" / "Logs" / "ai-usage-card.log"
-DEFAULT_REPO = "https://github.com/iamshadmantaqi/iamshadmantaqi.git"
-GH_CREDENTIAL_HELPER = "!/opt/homebrew/bin/gh auth git-credential"
+DEFAULT_CLONE = PLATFORM.data_dir / "profile"
+DEFAULT_HISTORY = PLATFORM.data_dir / "history.json"
+DEFAULT_LOG = PLATFORM.log_file
+DEFAULT_REPO = "https://github.com/mazbauddinsaif/mazbauddinsaif.git"
+GH_CREDENTIAL_HELPER = PLATFORM.gh_credential_helper
 MAX_RECORD_AGE = timedelta(hours=48)  # no record at all from any source this recent means nothing is being logged
 FILE_SLACK_MS = 36 * 3600 * 1000  # T3 reads transcripts modified up to 36 hours before the window
 
@@ -74,8 +75,23 @@ def _t3_claude_gap(rescan: Optional[Rescan], projects: Path, coverage: Dict[str,
     return None
 
 
+def _load_t3_or_nothing(userdata: Path, floor_ms: int, cursor_live_since_ms: int, old_cache_fallback: bool):
+    """`load_t3`, or nothing from T3 at all when its only scan cache is too old to read and the platform allows that
+    (`old_cache_fallback`): Claude Code then comes from its transcripts, in `~/.claude/projects` and every
+    `~/.claude-*/projects` (the Claude folders T3 scans are unknown without a cache), and the other tools are left out."""
+    try:
+        return load_t3(userdata, floor_ms, cursor_live_since_ms)
+    except OldCacheError as error:
+        if not old_cache_fallback:
+            raise
+        log.warning("no usable T3 Code cache (%s): Claude Code is read from its transcripts and other tools are"
+                    " left out", error)
+        return [], sibling_projects_folders(), None, {}
+
+
 def gather(userdata: Path, projects: Path, now: datetime, rescan: Optional[Rescan] = None,
-           claude_live_since: Optional[date] = None) -> Tuple[List[UsageRecord], Optional[int]]:
+           claude_live_since: Optional[date] = None,
+           old_cache_fallback: Optional[bool] = None) -> Tuple[List[UsageRecord], Optional[int]]:
     """Records for the window, and the time both of T3 Code's caches are complete up to (None if they cover
     nothing): the older of the scan cache's newest record and Cursor's `untilMs`, so one fresh cache cannot hide
     the other being stale.
@@ -93,7 +109,8 @@ def gather(userdata: Path, projects: Path, now: datetime, rescan: Optional[Resca
     in_range = lambda r: floor_ms <= r.timestamp_ms <= now_ms
     # A Cursor account T3 has not fetched for as long as a day waits to freeze no longer holds freezing back.
     cursor_live_since_ms = now_ms - FREEZE_AFTER_DAYS * 86400 * 1000
-    t3_records, t3_claude_folders, cursor_until, coverage = load_t3(userdata, floor_ms, cursor_live_since_ms)
+    t3_records, t3_claude_folders, cursor_until, coverage = _load_t3_or_nothing(
+        userdata, floor_ms, cursor_live_since_ms, PLATFORM.old_cache_fallback if old_cache_fallback is None else old_cache_fallback)
     t3 = [r for r in t3_records if in_range(r)]
     scan_newest = max((r.timestamp_ms for r in t3 if r.provider != "cursor"), default=None)
     t3_newest = scan_newest if cursor_until is None or scan_newest is None else min(scan_newest, cursor_until)
@@ -108,6 +125,40 @@ def gather(userdata: Path, projects: Path, now: datetime, rescan: Optional[Resca
     if not claude and any(r.provider == "claude" for r in t3):
         raise Refused("T3 Code has Claude Code usage in the window but its transcripts gave none")
     return [r for r in t3 if r.provider != "claude"] + claude, t3_newest
+
+
+def _freeze_through(t3_newest: Optional[int], today: date) -> Optional[date]:
+    through = local_day(t3_newest) - timedelta(days=1) if t3_newest is not None else None
+    if through is None or through < last_frozen_day(today, through):
+        log.warning("T3 Code's caches end %s: days up to %s are frozen without waiting for them",
+                    "nowhere in the window" if through is None else through.isoformat(), last_frozen_day(today, through).isoformat())
+    return through
+
+
+def seed_history(userdata: Path, now: datetime, projects: Path, rescan: Optional[Rescan] = None) -> Ledger:
+    """The history a first run would freeze, but with `start` at the earliest day with any record instead of the
+    cleanup point. Reads the same live data a normal run reads (back to the window's first day) and prices it the
+    same way. Raises Refused when there is nothing to seed from."""
+    rates, today = load_rates(userdata), now.astimezone(TIMEZONE).date()
+    records, t3_newest = gather(userdata, projects, now, rescan, window_first(today))
+    seeded = freeze(records, rates, today, Ledger.empty(), _freeze_through(t3_newest, today), clamp=False)
+    if not seeded.days:
+        raise Refused("no day at least %d days old to freeze" % FREEZE_AFTER_DAYS)
+    return seeded
+
+
+def seed_summary(ledger: Ledger) -> str:
+    months = {}  # type: Dict[str, List[float]]
+    for day, rows in ledger.days.items():
+        cell = months.setdefault(day.strftime("%Y-%m"), [0, 0.0, 0])
+        cell[0] += sum(r.tokens for r in rows)
+        cell[1] += sum(r.cost_usd for r in rows)
+        cell[2] += 1
+    lines = ["%-8s %5s %16s %12s" % ("month", "days", "tokens", "$")]
+    lines += ["%-8s %5d %16d %12.2f" % (m, v[2], v[0], v[1]) for m, v in sorted(months.items())]
+    lines.append("%-8s %5d %16d %12.2f" % ("total", len(ledger.days), sum(v[0] for v in months.values()), sum(v[1] for v in months.values())))
+    lines.append("start %s" % ledger.start)
+    return "\n".join(lines)
 
 
 def build_cards(userdata: Path, now: datetime, projects: Path = PROJECTS_DIR, ledger: Optional[Ledger] = None,
@@ -144,10 +195,7 @@ def build(userdata: Path, now: datetime, projects: Path = PROJECTS_DIR, ledger: 
                     " (open its usage page)", "missing" if t3_newest is None else "%.0f hours old" % ((now_ms - t3_newest) / 3.6e6))
     # A day is frozen once T3 Code's caches reach past it (they are saved when its usage page is open), or once it
     # is old enough that Claude Code's cleanup would otherwise take its transcripts first.
-    through = local_day(t3_newest) - timedelta(days=1) if t3_newest is not None else None
-    if through is None or through < last_frozen_day(today, through):
-        log.warning("T3 Code's caches end %s: days up to %s are frozen without waiting for them",
-                    "nowhere in the window" if through is None else through.isoformat(), last_frozen_day(today, through).isoformat())
+    through = _freeze_through(t3_newest, today)
     frozen = freeze(records, rates, today, ledger, through)
     summary = summarise(records, rates, today, newest_ms, frozen)
     cards = {"ai-usage-light.svg": render(summary, LIGHT), "ai-usage-dark.svg": render(summary, DARK),
@@ -191,19 +239,55 @@ def main(argv: Optional[List[str]] = None, now: Optional[datetime] = None) -> in
                         help="read T3 Code's caches as they are, without asking a running T3 Code to rescan first (Claude Code is then read from its transcripts)")
     parser.add_argument("--repair-cursor-history", action="store_true",
                         help="one-off: rebuild the Cursor rows of the frozen days from T3 Code's Cursor cache, then exit (backs the history up first)")
-    parser.add_argument("--dry-run", action="store_true", help="with --repair-cursor-history: print what would change and write nothing")
+    parser.add_argument("--seed-history", action="store_true",
+                        help="one-off: freeze every day at least 30 days old that the live data still holds into an empty or missing history, starting at the earliest day (not the cleanup point), then exit; never publishes or draws")
+    parser.add_argument("--dry-run", action="store_true", help="with --repair-cursor-history or --seed-history: print what would change and write nothing")
     args = parser.parse_args(argv)
 
     args.log.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-                        handlers=[logging.FileHandler(str(args.log))] + ([logging.StreamHandler(sys.stderr)] if sys.stderr.isatty() else []),
+                        handlers=[logging.FileHandler(str(args.log))] + ([logging.StreamHandler(sys.stderr)] if sys.stderr and sys.stderr.isatty() else []),
                         force=True)
+    try:
+        return _run(args, now)
+    finally:
+        root = logging.getLogger()
+        for handler in root.handlers[:]:  # Windows cannot delete or replace a log file that is still open
+            root.removeHandler(handler)
+            handler.close()
+
+
+def _seed(args: argparse.Namespace, history_path: Path, now: Optional[datetime]) -> int:
+    saved = ledger_file.load(history_path)
+    if saved.days or saved.start is not None:
+        raise LedgerError("history file %s already holds days or a start: --seed-history only seeds an empty or missing history" % history_path)
+    rescan = None  # type: Optional[Rescan]
+    if not args.no_t3_refresh:
+        today = (now or datetime.now(TIMEZONE)).astimezone(TIMEZONE).date()
+        rescan = refresh_t3_usage(args.userdata, today, getattr(TIMEZONE, "key", "Asia/Dhaka"))
+    seeded = seed_history(args.userdata, now or datetime.now(TIMEZONE), args.claude_projects, rescan)
+    print(seed_summary(seeded))
+    if args.dry_run:
+        print("(dry run: nothing written)")
+        return 0
+    try:
+        ledger_file.save(history_path, seeded)
+    except OSError as error:
+        raise LedgerError("history file %s cannot be written (%s: %s)" % (history_path, type(error).__name__, error))
+    log.info("seeded %d days, start %s, to %s", len(seeded.days), seeded.start, history_path)
+    print("seeded %s" % history_path)
+    return 0
+
+
+def _run(args: argparse.Namespace, now: Optional[datetime]) -> int:
     try:
         history_path = args.history or DEFAULT_HISTORY
         if args.repair_cursor_history:
             text, _ = repair_cursor_history(history_path, args.userdata, args.dry_run, now)
             print(text)
             return 0
+        if args.seed_history:
+            return _seed(args, history_path, now)
         saved = ledger_file.load(history_path)  # a corrupt file refuses the run here, before anything can overwrite it
         rescan = None  # type: Optional[Rescan]
         if not args.no_t3_refresh:
@@ -224,7 +308,8 @@ def main(argv: Optional[List[str]] = None, now: Optional[datetime] = None) -> in
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True)
             for name, svg in cards.items():
-                (args.out / name).write_text(svg, encoding="utf-8")
+                with open(str(args.out / name), "w", encoding="utf-8", newline="\n") as out:  # LF on Windows too
+                    out.write(svg)
             log.info("wrote %d files to %s", len(cards), args.out)
         else:
             try:

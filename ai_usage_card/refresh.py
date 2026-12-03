@@ -40,6 +40,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, NamedTuple, Optional
 
+from .platform_defaults import CURRENT, subprocess_options
+
 log = logging.getLogger("ai-usage-card")
 
 RUNTIME_FILE = "server-runtime.json"
@@ -93,8 +95,8 @@ def claude_trouble(summary: Dict[str, Any]) -> Optional[str]:
 
 
 def default_cli(userdata: Path) -> Path:
-    """The `t3` command T3 Code installs in its home folder (the parent of `userdata`)."""
-    return userdata.parent / "bin" / "t3"
+    """The `t3` command T3 Code installs in its home folder (the parent of `userdata`): `t3.cmd` on Windows."""
+    return userdata.parent / "bin" / CURRENT.t3_cli_name
 
 
 def refresh_t3_usage(userdata: Path, today: date, timezone: str, cli: Optional[Path] = None,
@@ -169,7 +171,8 @@ def _server_port(userdata: Path) -> int:
 def _issue_session(command: Path, run: Runner, env: Dict[str, str]):
     try:
         done = run([str(command), "auth", "session", "issue", "--scope", SCOPE, "--ttl", SESSION_TTL,
-                    "--label", SESSION_LABEL, "--json"], capture_output=True, text=True, timeout=CLI_TIMEOUT_S, env=env)
+                    "--label", SESSION_LABEL, "--json"], capture_output=True, text=True, timeout=CLI_TIMEOUT_S, env=env,
+                    **subprocess_options())
     except subprocess.TimeoutExpired:
         raise RefreshError("T3 Code's command did not issue a session in %.0fs" % CLI_TIMEOUT_S)
     if done.returncode != 0:  # its output is not logged: it is T3's, not ours, and could change
@@ -187,7 +190,7 @@ def _issue_session(command: Path, run: Runner, env: Dict[str, str]):
 def _revoke_session(command: Path, run: Runner, env: Dict[str, str], session_id: str) -> None:
     try:
         done = run([str(command), "auth", "session", "revoke", session_id], capture_output=True, text=True,
-                   timeout=CLI_TIMEOUT_S, env=env)
+                   timeout=CLI_TIMEOUT_S, env=env, **subprocess_options())
         failed = done.returncode != 0
     except Exception:
         failed = True

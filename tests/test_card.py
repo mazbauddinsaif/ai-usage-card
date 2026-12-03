@@ -276,14 +276,16 @@ class ClaudeTranscriptTests(Case):
         self.assertEqual(sorted(r.tokens.total for r in records), [170, 300, 5100])  # X, Y (subagent), F; synthetic, user and broken lines out
 
     def test_each_transcript_is_read_once_through_a_symlinked_folder_or_root(self):
-        names = lambda *roots: sorted(os.path.relpath(p, os.path.realpath(str(self.projects))) for p in transcript_files(roots))
+        names = lambda *roots: sorted(os.path.relpath(p, os.path.realpath(str(self.projects))).replace(os.sep, "/") for p in transcript_files(roots))
         expected = ["-proj-a/chat1.jsonl", "-proj-a/chat1/subagents/agent-1.jsonl", "-proj-a/chat2.jsonl", "-proj-old/old.jsonl"]
         self.assertEqual(names(self.projects), expected)
-        os.symlink(str(self.projects), str(self.tmp / "alt"))  # like ~/.claude-alt/projects
+        fx.link_dir(self.projects, self.tmp / "alt")  # like ~/.claude-alt/projects
         self.assertEqual(names(self.tmp / "alt"), expected)
         self.assertEqual(names(self.projects, self.tmp / "alt", self.tmp / "missing"), expected)  # T3 lists both
 
     def test_a_symlinked_transcript_file_and_a_symlink_cycle_are_read_once(self):
+        if not fx.can_symlink_files(self.tmp):
+            self.skipTest("this Windows account cannot make file symlinks (Developer Mode is off)")
         os.symlink(str(self.projects / "-proj-a" / "chat2.jsonl"), str(self.projects / "-proj-old" / "linked.jsonl"))
         os.symlink(str(self.projects), str(self.projects / "-proj-a" / "loop"))
         os.symlink(str(self.tmp / "gone.jsonl"), str(self.projects / "-proj-old" / "broken.jsonl"))
@@ -294,6 +296,8 @@ class ClaudeTranscriptTests(Case):
     def test_a_missing_or_unreadable_transcripts_folder_or_file_is_refused(self):
         with self.assertRaisesRegex(CacheError, "no Claude Code transcripts folder"):
             load_claude_records([self.tmp / "missing"])
+        if os.name == "nt":
+            self.skipTest("Windows has no chmod that takes away read access")
         for target in (self.projects / "-proj-a" / "chat1" / "subagents", self.projects / "-proj-a" / "chat2.jsonl"):
             os.chmod(str(target), 0)
             self.addCleanup(os.chmod, str(target), 0o755)
@@ -845,12 +849,12 @@ class CliTests(Case):
 
     def test_publishes_once_to_an_orphan_branch_and_is_idempotent(self):
         remote = self.tmp / "remote.git"
-        subprocess.run(["/usr/bin/git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run([publish.GIT, "init", "-q", "--bare", str(remote)], check=True)
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
         publish_args = ["--repo", str(remote), "--clone", str(self.tmp / "clone"), "--git-credential-helper", ""]
 
         def git(*args):
-            return subprocess.run(["/usr/bin/git", "--git-dir", str(remote)] + list(args), check=True, stdout=subprocess.PIPE,
+            return subprocess.run([publish.GIT, "--git-dir", str(remote)] + list(args), check=True, stdout=subprocess.PIPE,
                                   universal_newlines=True).stdout.strip()
 
         with mock.patch.dict(os.environ, env):
@@ -869,7 +873,7 @@ class CliTests(Case):
 
     def test_a_commit_whose_push_failed_is_pushed_on_the_next_run(self):
         remote = self.tmp / "remote.git"
-        subprocess.run(["/usr/bin/git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run([publish.GIT, "init", "-q", "--bare", str(remote)], check=True)
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
         publish_args = ["--repo", str(remote), "--clone", str(self.tmp / "clone"), "--git-credential-helper", ""]
         real_git = publish._git
@@ -880,7 +884,7 @@ class CliTests(Case):
             return real_git(clone, *args, **kwargs)
 
         def remote_branch():
-            return subprocess.run(["/usr/bin/git", "--git-dir", str(remote), "branch", "--list", "usage-card"],
+            return subprocess.run([publish.GIT, "--git-dir", str(remote), "branch", "--list", "usage-card"],
                                   stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
 
         with mock.patch.dict(os.environ, env):
@@ -890,21 +894,21 @@ class CliTests(Case):
             self.assertEqual(self.run_cli(*publish_args), 0)  # same bytes, but the commit was never pushed
             self.assertEqual(remote_branch(), "usage-card")
             # and when the remote branch is deleted, the next run puts it back
-            subprocess.run(["/usr/bin/git", "--git-dir", str(remote), "branch", "-q", "-D", "usage-card"], check=True)
+            subprocess.run([publish.GIT, "--git-dir", str(remote), "branch", "-q", "-D", "usage-card"], check=True)
             self.assertEqual(self.run_cli(*publish_args), 0)
             self.assertEqual(remote_branch(), "usage-card")
 
     def _publish_setup(self):
         remote = self.tmp / "remote.git"
-        subprocess.run(["/usr/bin/git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run([publish.GIT, "init", "-q", "--bare", str(remote)], check=True)
         env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
         publish_args = ["--repo", str(remote), "--clone", str(self.tmp / "clone"), "--git-credential-helper", ""]
 
         def other_clone_pushes(orphan):
             """Another clone pushes to the branch: a normal commit on top, or (orphan) a rebuilt history."""
             other = self.tmp / ("other-%d" % len(list(self.tmp.glob("other-*"))))
-            subprocess.run(["/usr/bin/git", "clone", "-q", "-b", "usage-card", str(remote), str(other)], check=True)
-            run = lambda *a: subprocess.run(["/usr/bin/git"] + list(a), cwd=str(other), check=True, stdout=subprocess.PIPE)
+            subprocess.run([publish.GIT, "clone", "-q", "-b", "usage-card", str(remote), str(other)], check=True)
+            run = lambda *a: subprocess.run([publish.GIT] + list(a), cwd=str(other), check=True, stdout=subprocess.PIPE)
             if orphan:
                 run("checkout", "-q", "--orphan", "rebuilt")
             (other / "ai-usage-dark.svg").write_text("<svg>by hand</svg>\n", encoding="utf-8")
@@ -913,8 +917,8 @@ class CliTests(Case):
             run("push", "-q", *(["--force"] if orphan else []), "origin", "HEAD:refs/heads/usage-card")
 
         def tip_file(name):
-            return subprocess.run(["/usr/bin/git", "--git-dir", str(remote), "show", "usage-card:" + name], check=True,
-                                  stdout=subprocess.PIPE, universal_newlines=True).stdout
+            return subprocess.run([publish.GIT, "--git-dir", str(remote), "show", "usage-card:" + name], check=True,
+                                  stdout=subprocess.PIPE, universal_newlines=True, encoding="utf-8").stdout
         return env, publish_args, other_clone_pushes, tip_file
 
     def test_a_rebuilt_remote_branch_is_taken_as_the_base_and_the_card_republished(self):
@@ -929,21 +933,21 @@ class CliTests(Case):
 
     def test_a_write_that_failed_part_way_does_not_block_later_runs(self):
         env, publish_args, other_clone_pushes, tip_file = self._publish_setup()
-        real_write = Path.write_text
+        real_write = publish._write
         calls = []
 
-        def third_write_fails(path, *args, **kwargs):
+        def third_write_fails(path, text):
             calls.append(path.name)
             if len(calls) == 3:
                 raise OSError("disk full")
-            return real_write(path, *args, **kwargs)
+            return real_write(path, text)
 
         with mock.patch.dict(os.environ, env):
             self.assertEqual(self.run_cli(*publish_args), 0)
             scan = fx.scan_cache()
             scan["files"]["/f/f.jsonl"] = fx.entry("grok", [fx.row(fx.ms(10, 18, 3), "claude-sonnet-5-5", 0, 1, 0, 0, 1, "msg_z:req_z")])
             fx.write_userdata(self.userdata, scan=scan)
-            with mock.patch.object(Path, "write_text", third_write_fails):
+            with mock.patch.object(publish, "_write", third_write_fails):
                 self.assertEqual(self.run_cli(*publish_args), 1)  # two of the four files written, nothing committed
             other_clone_pushes(orphan=False)  # meanwhile the remote moves on and touches a half-written file
             self.assertEqual(self.run_cli(*publish_args), 0)
@@ -967,11 +971,11 @@ class CliTests(Case):
 
     def test_a_refusal_publishes_nothing(self):
         remote = self.tmp / "remote.git"
-        subprocess.run(["/usr/bin/git", "init", "-q", "--bare", str(remote)], check=True)
+        subprocess.run([publish.GIT, "init", "-q", "--bare", str(remote)], check=True)
         code = self.run_cli("--repo", str(remote), "--clone", str(self.tmp / "clone"), "--git-credential-helper", "",
                             now=fx.NOW + timedelta(days=5))
         self.assertEqual(code, 1)
-        branches = subprocess.run(["/usr/bin/git", "--git-dir", str(remote), "branch", "--list"], stdout=subprocess.PIPE,
+        branches = subprocess.run([publish.GIT, "--git-dir", str(remote), "branch", "--list"], stdout=subprocess.PIPE,
                                   universal_newlines=True).stdout
         self.assertEqual(branches.strip(), "")
         self.assertFalse((self.tmp / "clone").exists())

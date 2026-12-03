@@ -55,6 +55,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 log = logging.getLogger("ai-usage-card")
 
 SCAN_CACHE_STEM = "usage-scan-cache-v"
+UNVERSIONED_SCAN_CACHE = "usage-scan-cache.json"  # an older T3 Code build's name, never read
 CURSOR_CACHE_STEM = "usage-cursor-account-cache-v"
 SCAN_CACHE_MIN_VERSION = 5
 SCAN_CACHE_CHECKED_THROUGH = 17
@@ -68,6 +69,10 @@ SHARED_SESSION_PROVIDERS = frozenset({"codex"})
 
 class CacheError(Exception):
     """The cache is missing, unparsable or in a layout this code does not know."""
+
+
+class OldCacheError(CacheError):
+    """The only scan cache is older than version 5, or has no version in its name (an old T3 Code build)."""
 
 
 @dataclass(frozen=True)
@@ -195,10 +200,13 @@ def scan_cache_path(folder: Path) -> Tuple[Path, int]:
             except FileNotFoundError:  # removed by T3 between the listing and the stat
                 continue
     if not found:
+        if (folder / UNVERSIONED_SCAN_CACHE).exists():
+            raise OldCacheError("cache file is missing: %s%d.json (only an unversioned %s is there)"
+                                % (SCAN_CACHE_STEM, SCAN_CACHE_CHECKED_THROUGH, UNVERSIONED_SCAN_CACHE))
         raise CacheError("cache file is missing: %s%d.json" % (SCAN_CACHE_STEM, SCAN_CACHE_CHECKED_THROUGH))
     readable = [version for version in found if version >= SCAN_CACHE_MIN_VERSION]
     if not readable:
-        raise CacheError("cache file is missing: %s%d.json (only an older %s is there)"
+        raise OldCacheError("cache file is missing: %s%d.json (only an older %s is there)"
                          % (SCAN_CACHE_STEM, SCAN_CACHE_CHECKED_THROUGH, found[max(found)][1].name))
     live = max(readable, key=lambda version: (found[version][0], version))
     return found[live][1], live

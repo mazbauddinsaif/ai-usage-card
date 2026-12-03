@@ -3,8 +3,14 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+
+
+def setUpModule():
+    if sys.platform == "win32":
+        raise unittest.SkipTest("install.sh and the launchd scripts are for macOS")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(ROOT, "launchd", "com.iamshadmantaqi.ai-usage-card.plist.template")

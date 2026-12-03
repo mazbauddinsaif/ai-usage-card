@@ -9,6 +9,27 @@ from pathlib import Path
 
 from ai_usage_card.summarise import TIMEZONE
 
+
+def link_dir(target: Path, link: Path) -> None:
+    """A directory symlink, or a junction where Windows gives no symlink privilege (Developer Mode off); both
+    resolve through os.path.realpath, which is what the transcript read tracks."""
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def can_symlink_files(folder: Path) -> bool:
+    try:
+        os.symlink(str(folder / "probe-target"), str(folder / "probe-link"))
+    except OSError:
+        return False
+    os.remove(str(folder / "probe-link"))
+    return True
+
 NOW = datetime(2026, 10, 18, 4, 0, tzinfo=TIMEZONE)  # "today" is 18 Oct 2026 in Dhaka
 
 
@@ -171,5 +192,5 @@ def write_projects(folder: Path) -> Path:
                 [reply("claude-sonnet-5-5", (10, 16, 5), usage(50, 20, whole=100), msg="msg_y", req="req_y")])
     write_lines(folder / "-proj-old" / "old.jsonl", [reply("claude-opus-5-5", (8, 1, 5), usage(1, 1), msg="msg_o", req="req_o")],
                 mtime_ms=ms(8, 1, 5))
-    os.symlink(str(folder / "-proj-a"), str(folder / "-Volumes-Work-proj-a"))
+    link_dir(folder / "-proj-a", folder / "-Volumes-Work-proj-a")
     return folder
