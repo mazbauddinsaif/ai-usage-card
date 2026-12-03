@@ -17,6 +17,7 @@ from typing import Optional
 from unittest import mock
 
 from ai_usage_card import cli, refresh
+from ai_usage_card.platform_defaults import CURRENT
 from tests import fixtures as fx
 
 TODAY = date(2026, 10, 18)
@@ -160,7 +161,7 @@ class RefreshTests(unittest.TestCase):
         self.home = Path(self._tmp.name) / "t3home"
         self.userdata = self.home / "userdata"
         self.userdata.mkdir(parents=True)
-        self.cli_path = self.home / "bin" / "t3"
+        self.cli_path = self.home / "bin" / CURRENT.t3_cli_name
         self.cli_path.parent.mkdir()
         self.cli_path.write_text("#!/bin/sh\nexit 99\n")  # never run: every test passes a fake runner
         self.cli_path.chmod(0o755)
