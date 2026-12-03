@@ -69,7 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Kickstart
 
 `run.py` exists because isolated mode (`-I`) leaves the current folder off `sys.path`, so `python -I -m ai_usage_card` cannot find the package; `run.py` adds its own folder and starts it. The history, the profile clone and the log (`ai-usage-card.log`) are all in `%LOCALAPPDATA%\ai-usage-card\`. git and gh come from PATH, and the T3 Code command is `%USERPROFILE%\.t3\bin\t3.cmd`. Every per-platform default is in `ai_usage_card/platform_defaults.py`.
 
-An older T3 Code build writes its scan cache as `usage-scan-cache.json`, or below version 5, which the card cannot read. On Windows that is not a refusal: the run logs one warning, reads Claude Code from `~/.claude/projects`, and leaves the other tools out (on macOS it still refuses). Without a readable cache the card cannot know any other Claude folder T3 Code scans, so usage kept only there is missing until T3 Code writes a current cache (it does so when the card asks it to rescan, or when its usage page opens).
+An older T3 Code build writes its scan cache as `usage-scan-cache.json`, or below version 5, which the card cannot read. On Windows that is not a refusal: the run logs one warning, reads Claude Code from `~/.claude/projects` and every `~/.claude-*/projects` folder, and leaves the other tools out (on macOS it still refuses). Without a readable cache the card cannot know any other Claude folder T3 Code scans, so usage kept only there is missing until T3 Code writes a current cache (it does so when the card asks it to rescan, or when its usage page opens).
 
 To try it without publishing: `python -I run.py --out %TEMP%\card --history %TEMP%\card\history.json`.
 

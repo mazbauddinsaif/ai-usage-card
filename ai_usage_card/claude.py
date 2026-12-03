@@ -16,6 +16,7 @@ leaves this module (ids are used to de-duplicate and are not stored on the recor
 from __future__ import annotations
 
 import errno
+import glob
 import json
 import os
 import re
@@ -27,6 +28,16 @@ from .load import CacheError, Tokens, UsageRecord, _merge_copies, _num
 
 PROJECTS_DIR = Path.home() / ".claude" / "projects"
 _FRACTION = re.compile(r"\.(\d+)")
+
+
+def sibling_projects_folders(home: Optional[Path] = None) -> List[str]:
+    """Every `~/.claude-*/projects` folder that exists (a second Claude Code profile, such as a proxy's, keeps its
+    transcripts there). Folders that resolve to the same place are listed once."""
+    found = {}  # type: Dict[str, str]
+    for folder in sorted(glob.glob(os.path.join(glob.escape(str(home or Path.home())), ".claude-*", "projects"))):
+        if os.path.isdir(folder):
+            found.setdefault(os.path.realpath(folder), folder)
+    return list(found.values())
 
 
 def _timestamp_ms(value: Any) -> Optional[int]:

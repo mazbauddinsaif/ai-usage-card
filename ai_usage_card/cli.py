@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from . import history as ledger_file
 from . import publish as publisher
-from .claude import PROJECTS_DIR, load_claude_records
+from .claude import PROJECTS_DIR, load_claude_records, sibling_projects_folders
 from .load import CacheError, OldCacheError, UsageRecord, load_t3
 from .platform_defaults import CURRENT as PLATFORM
 from .pricing import load_rates
@@ -77,7 +77,8 @@ def _t3_claude_gap(rescan: Optional[Rescan], projects: Path, coverage: Dict[str,
 
 def _load_t3_or_nothing(userdata: Path, floor_ms: int, cursor_live_since_ms: int, old_cache_fallback: bool):
     """`load_t3`, or nothing from T3 at all when its only scan cache is too old to read and the platform allows that
-    (`old_cache_fallback`): Claude Code then comes from its transcripts and the other tools are left out."""
+    (`old_cache_fallback`): Claude Code then comes from its transcripts, in `~/.claude/projects` and every
+    `~/.claude-*/projects` (the Claude folders T3 scans are unknown without a cache), and the other tools are left out."""
     try:
         return load_t3(userdata, floor_ms, cursor_live_since_ms)
     except OldCacheError as error:
@@ -85,7 +86,7 @@ def _load_t3_or_nothing(userdata: Path, floor_ms: int, cursor_live_since_ms: int
             raise
         log.warning("no usable T3 Code cache (%s): Claude Code is read from its transcripts and other tools are"
                     " left out", error)
-        return [], [], None, {}
+        return [], sibling_projects_folders(), None, {}
 
 
 def gather(userdata: Path, projects: Path, now: datetime, rescan: Optional[Rescan] = None,

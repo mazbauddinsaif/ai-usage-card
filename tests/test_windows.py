@@ -93,6 +93,28 @@ class OldCacheFallbackTests(unittest.TestCase):
         with self.assertRaises(OldCacheError):
             cli.gather(self.userdata, self.projects, fx.NOW, old_cache_fallback=False)
 
+    def test_the_fallback_also_reads_every_claude_profile_folder_once_without_double_counting(self):
+        self.old_cache("usage-scan-cache.json")
+        home = self.tmp / "home"
+        proxy = home / ".claude-proxy" / "projects"
+        fx.write_lines(proxy / "-proj-p" / "chat.jsonl", [
+            fx.reply("claude-opus-5-5", (10, 17, 8), fx.usage(40, 60), msg="msg_p", req="req_p"),  # only in the proxy: 100 tokens
+            fx.reply("claude-opus-5-5", (10, 17, 6), fx.usage(100, 3000, read=1000, five=400, hour=600)),  # X again: not counted twice
+        ])
+        (home / ".claude-empty").mkdir(parents=True)  # no projects folder inside
+        fx.link_dir(home / ".claude-proxy", home / ".claude-alias")  # the same folder under a second name
+        with mock.patch.object(Path, "home", return_value=home):
+            records, _ = cli.gather(self.userdata, self.projects, fx.NOW, old_cache_fallback=True)
+        self.assertEqual(sorted(r.tokens.total for r in records), [2, 100, 170, 300, 5100])
+
+    def test_without_a_profile_folder_the_fallback_reads_only_the_given_projects(self):
+        self.old_cache("usage-scan-cache.json")
+        home = self.tmp / "empty-home"
+        home.mkdir()
+        with mock.patch.object(Path, "home", return_value=home):
+            records, _ = cli.gather(self.userdata, self.projects, fx.NOW, old_cache_fallback=True)
+        self.assertEqual(sorted(r.tokens.total for r in records), [2, 170, 300, 5100])
+
     def test_a_trial_run_with_only_an_old_cache_writes_the_four_cards(self):
         self.old_cache("usage-scan-cache.json")
         windows = platform_defaults.defaults("win32", environ={"LOCALAPPDATA": str(self.tmp)})
