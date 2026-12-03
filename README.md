@@ -26,6 +26,10 @@ The history is `~/Library/Application Support/ai-usage-card/history.json` (chang
 - **A bad file.** A missing file starts a new history. A file that is not valid JSON, has another version, holds a day, a row or a number that does not fit the layout, or holds a tool or model name that is not a plain name refuses the run (exit 1, reason in the log) and is never overwritten.
 - **Trial runs.** With `--out` and no `--history` the history is read but not written, so a trial run (for example with another `--userdata`) cannot change the real file.
 
+### Seeding older days (one-off)
+
+`python -m ai_usage_card --seed-history` (add `--dry-run` to look first) fills an empty or missing history from the live data that is still on disk, for a machine whose transcripts reach back past the first run's cleanup point. It freezes every day at least 30 days old exactly as a first run does, but sets `start` to the earliest day with any record instead of today minus 59 days. It writes the history file only, never publishes or draws, prints tokens and cost per month and the start, and refuses (exit 1, nothing written) when the history already holds a day or a start. The next normal run reads those days like any other frozen days; the 182-day window still applies. Records older than the window's first day are not read.
+
 ### Repairing Cursor's frozen days (one-off)
 
 A day frozen while Cursor's usage was missing keeps that gap, because frozen days are never recomputed. While T3 Code's

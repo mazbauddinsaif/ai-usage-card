@@ -1,6 +1,8 @@
 """The saved daily history and the six-month window. Every expected value is written out by hand."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import tempfile
@@ -363,6 +365,45 @@ class CliHistoryTests(Base):
         self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, cards)
         self.assertEqual([p.name for p in self.history.parent.iterdir()], ["history.json"])
         self.assertIn("AI USAGE · SINCE 20 AUG 2026", cards["ai-usage-dark.svg"].decode())  # the cleanup point, not the lone 1 Aug
+
+    def seed(self, *extra):
+        # 10 Jun 11:00 Dhaka: 10 + 2 tokens, 10 * 1e-6 + 2 * 5e-6 = $0.00002; far older than the cleanup point (20 Aug).
+        fx.write_lines(self.projects / "-proj-a" / "chat8.jsonl", [fx.reply(OPUS, (6, 10, 5), fx.usage(10, 2), msg="msg_j", req="req_j")])
+        return self.run_cli("--seed-history", "--no-t3-refresh", "--history", str(self.history), *extra)
+
+    def test_a_seed_starts_at_the_earliest_day_and_freezes_every_old_day(self):
+        self.assertEqual(self.seed(), 0)
+        self.assertEqual(json.loads(self.history.read_text()), {"version": 1, "start": "2026-06-10", "days": {
+            "2026-06-10": [{"tool": "claude", "model": OPUS, "tokens": 12, "cost_usd": 0.00002}],
+            "2026-08-01": [{"tool": "claude", "model": OPUS, "tokens": 2, "cost_usd": 0.000006}],
+            "2026-09-04": [{"tool": "claude", "model": OPUS, "tokens": 120, "cost_usd": 0.0002}]}})
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.run_cli("--out", str(self.out), "--history", str(self.history), "--no-t3-refresh"), 0)
+        dark = (self.out / "ai-usage-dark.svg").read_text()
+        self.assertIn("SINCE 10 JUN 2026</text>", dark)
+        self.assertIn('aria-label="AI usage since 10 Jun 2026: 11.6K tokens, $0.03 API-equivalent"', dark)  # the live days (11.4K) and the 134 seeded tokens
+
+    def test_a_seed_refuses_a_history_that_holds_anything(self):
+        self.history.parent.mkdir(parents=True)
+        for text in ('{"version": 1, "start": "2026-09-01", "days": {}}',
+                     json.dumps({"version": 1, "days": {"2026-09-04": [{"tool": "claude", "model": OPUS, "tokens": 1, "cost_usd": 0}]}})):
+            self.history.write_text(text)
+            self.assertEqual(self.seed(), 1)
+            self.assertEqual(self.history.read_text(), text)
+            self.assertIn("only seeds an empty or missing history", self.log())
+
+    def test_a_seed_dry_run_writes_nothing_and_prints_the_months(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.seed("--dry-run"), 0)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "month     days           tokens            $",
+            "2026-06      1               12         0.00",
+            "2026-08      1                2         0.00",
+            "2026-09      1              120         0.00",
+            "total        3              134         0.00",
+            "start 2026-06-10", "(dry run: nothing written)"])
+        self.assertFalse(self.history.parent.exists())
 
     def test_the_log_line_names_the_period_weeks_and_history(self):
         self.run_cli("--out", str(self.out), "--history", str(self.history))

@@ -180,16 +180,17 @@ def first_complete_day(today: date) -> date:
     return today - timedelta(days=CLEANUP_DAYS - 1)
 
 
-def history_start(records: Iterable[UsageRecord], ledger: Ledger, today: date) -> date:
+def history_start(records: Iterable[UsageRecord], ledger: Ledger, today: date, clamp: bool = True) -> date:
     """The first full day: the saved start once there is one. Before that (the first run), the first day any live
     data has, but never before the cleanup point, since older records are only what resumed transcripts kept (a day
-    on or after it cannot have been cut, so it is a real first day); or the first saved day, if earlier; else today."""
+    on or after it cannot have been cut, so it is a real first day); or the first saved day, if earlier; else today.
+    `clamp=False` (the one-off seed) takes the first live day as it is."""
     if ledger.start is not None:
         return ledger.start
     saved = list(_frozen(ledger, today))
     live = [local_day(r.timestamp_ms) for r in _anchor(records)]
     first_live = min(live) if live else None
-    candidates = saved + ([max(first_live, first_complete_day(today))] if first_live else [])
+    candidates = saved + ([max(first_live, first_complete_day(today)) if clamp else first_live] if first_live else [])
     return min(candidates) if candidates else today
 
 
@@ -202,13 +203,13 @@ def last_frozen_day(today: date, through: Optional[date]) -> date:
 
 
 def freeze(records: Iterable[UsageRecord], rates: Dict[str, ModelRates], today: date, ledger: Ledger,
-           through: Optional[date] = None) -> Ledger:
+           through: Optional[date] = None, clamp: bool = True) -> Ledger:
     """The history with every live day old enough added once. A saved day is never changed. `through`
     is the last day whose data is complete in T3 Code's caches (they are saved only when its usage page is open,
     so days after that may be missing for the tools they read); None means they cover no day. Days before the
     history's first full day are left out, and that day is saved with the first day frozen past it."""
     records = list(records)
-    start = history_start(records, ledger, today)
+    start = history_start(records, ledger, today, clamp)
     newest = last_frozen_day(today, through)
     added = {day: rows for day, rows in live_days(records, rates).items()
              if start <= day <= newest and day not in ledger.days}
